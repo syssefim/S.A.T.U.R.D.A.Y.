@@ -40,7 +40,7 @@ async def on_message(message):
                 reply = await prompt_gemini_async(message.content)
             except Exception as e:
                 logging.exception("Gemini request failed")
-                await message.reply(f"Sorry, something went wrong talking to Gemini: {e}")
+                await message.channel.send(f"Sorry, something went wrong talking to Gemini: {e}")
                 return
 
         if not reply.strip():
@@ -48,7 +48,7 @@ async def on_message(message):
 
         # Discord messages are capped at 2000 characters, so send in chunks
         for i in range(0, len(reply), 2000):
-            await message.reply(reply[i:i + 2000])
+            await message.channel.send(reply[i:i + 2000])
 
 # @bot.event
 # async def on_member_join(member):
