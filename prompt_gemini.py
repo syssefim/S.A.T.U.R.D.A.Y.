@@ -13,6 +13,8 @@ Usage:
 
 import os
 import sys
+import tomllib
+from collections import deque
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -31,7 +33,28 @@ DEFAULT_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
 # Gemini runs with no personality.
 PERSONALITY_FILE = os.getenv("PERSONALITY_FILE", "personality.txt")
 
+# SATURDAY settings file (non-secret options). Read once at startup.
+CONFIG_FILE = Path(__file__).parent / "config.toml"
+
+
+def load_config() -> dict:
+    """Return the parsed config.toml, or {} if it doesn't exist."""
+    try:
+        with CONFIG_FILE.open("rb") as f:
+            return tomllib.load(f)
+    except FileNotFoundError:
+        return {}
+
+
+# How many past messages (user + model) to remember per conversation.
+# Set max_history_messages in config.toml; defaults to 40.
+MAX_HISTORY_MESSAGES = int(load_config().get("max_history_messages", 40))
+
 _client = None
+
+# Conversation history, keyed by conversation ID (e.g. a Discord channel ID).
+# Lives only in memory, so it resets whenever the process restarts.
+_histories: dict[int, deque[types.Content]] = {}
 
 
 def load_personality(path: str | os.PathLike | None = PERSONALITY_FILE) -> str | None:
@@ -93,6 +116,36 @@ async def prompt_gemini_async(
         model=model, contents=prompt, config=_build_config(personality_file)
     )
     return response.text or ""
+
+
+async def chat_gemini_async(
+    conversation_id: int,
+    prompt: str,
+    model: str = DEFAULT_MODEL,
+    personality_file: str | os.PathLike | None = PERSONALITY_FILE,
+) -> str:
+    """Send `prompt` to Gemini along with this conversation's earlier messages.
+
+    History is kept in memory per `conversation_id` and is lost on restart.
+    """
+    history = _histories.setdefault(
+        conversation_id, deque(maxlen=MAX_HISTORY_MESSAGES)
+    )
+    user_turn = types.Content(role="user", parts=[types.Part(text=prompt)])
+
+    response = await _get_client().aio.models.generate_content(
+        model=model,
+        contents=[*history, user_turn],
+        config=_build_config(personality_file),
+    )
+    reply = response.text or ""
+
+    # Only record successful, non-empty exchanges so user/model turns alternate.
+    if reply.strip():
+        history.append(user_turn)
+        history.append(types.Content(role="model", parts=[types.Part(text=reply)]))
+
+    return reply
 
 
 if __name__ == "__main__":

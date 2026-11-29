@@ -3,7 +3,7 @@ from discord.ext import commands
 import logging
 from dotenv import load_dotenv
 import os
-from prompt_gemini import prompt_gemini_async
+from prompt_gemini import chat_gemini_async
 
 load_dotenv()
 token = os.getenv('DISCORD_TOKEN')
@@ -37,7 +37,7 @@ async def on_message(message):
     if message.author.id == owner_id and message.content.strip():
         async with message.channel.typing():
             try:
-                reply = await prompt_gemini_async(message.content)
+                reply = await chat_gemini_async(message.channel.id, message.content)
             except Exception as e:
                 logging.exception("Gemini request failed")
                 await message.channel.send(f"Sorry, something went wrong talking to Gemini: {e}")
