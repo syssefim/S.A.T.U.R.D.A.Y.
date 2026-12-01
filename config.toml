@@ -3,3 +3,7 @@
 # How many past messages (user + model) to remember per conversation.
 # Keep it even so each user message stays paired with its reply.
 max_history_messages = 40
+
+# File where conversation history is saved so SATURDAY remembers it after a
+# restart. Relative paths are resolved against the project folder.
+# history_file = "history.json"
