@@ -36,3 +36,4 @@ scratch_pad.txt
 # SATURDAY conversation history
 history.json
 history.json.tmp
+history/

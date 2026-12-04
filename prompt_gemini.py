@@ -17,6 +17,7 @@ import os
 import sys
 import tomllib
 from collections import deque
+from datetime import datetime
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -54,24 +55,41 @@ _config = load_config()
 # Set max_history_messages in config.toml; defaults to 40.
 MAX_HISTORY_MESSAGES = int(_config.get("max_history_messages", 40))
 
-# Where conversation history is saved so it survives restarts.
-# Set history_file in config.toml; relative paths are resolved against this
-# script's folder. Defaults to history.json.
-HISTORY_FILE = Path(_config.get("history_file", "history.json"))
-if not HISTORY_FILE.is_absolute():
-    HISTORY_FILE = Path(__file__).parent / HISTORY_FILE
+# Folder where conversation history is saved so it survives restarts.
+# Set history_dir in config.toml; relative paths are resolved against this
+# script's folder. Defaults to history/.
+HISTORY_DIR = Path(_config.get("history_dir", "history"))
+if not HISTORY_DIR.is_absolute():
+    HISTORY_DIR = Path(__file__).parent / HISTORY_DIR
+
+# Each bot session gets its own history file, named after the time it started.
+# The timestamp uses '-' instead of ':' so the name is valid on every OS, and
+# the format sorts alphabetically in chronological order.
+SESSION_FILE = HISTORY_DIR / f"session_{datetime.now():%Y-%m-%dT%H-%M-%S}.json"
 
 _client = None
 
 
-def _load_histories() -> dict[int, deque[types.Content]]:
-    """Load saved conversation history from HISTORY_FILE.
+def _latest_session_file() -> Path | None:
+    """Return the most recent previous session file in HISTORY_DIR, or None."""
+    sessions = sorted(
+        p for p in HISTORY_DIR.glob("session_*.json") if p != SESSION_FILE
+    )
+    return sessions[-1] if sessions else None
 
-    Returns {} if the file doesn't exist. If it can't be read or parsed, logs a
+
+def _load_histories() -> dict[int, deque[types.Content]]:
+    """Load conversation history from the most recent previous session file.
+
+    This way a new session picks up where the last one left off. Returns {} if
+    there is no previous session. If the file can't be read or parsed, logs a
     warning and returns {} rather than stopping the bot.
     """
+    latest = _latest_session_file()
+    if latest is None:
+        return {}
     try:
-        raw = json.loads(HISTORY_FILE.read_text(encoding="utf-8"))
+        raw = json.loads(latest.read_text(encoding="utf-8"))
         return {
             int(conversation_id): deque(
                 (types.Content.model_validate(turn) for turn in turns),
@@ -79,36 +97,38 @@ def _load_histories() -> dict[int, deque[types.Content]]:
             )
             for conversation_id, turns in raw.items()
         }
-    except FileNotFoundError:
-        return {}
     except Exception:
         logging.warning(
             "Could not load conversation history from %s; starting fresh.",
-            HISTORY_FILE,
+            latest,
             exc_info=True,
         )
         return {}
 
 
 def _save_histories() -> None:
-    """Write all conversation history to HISTORY_FILE.
+    """Write all conversation history to this session's SESSION_FILE.
 
-    Writes to a temporary file first and then swaps it in, so a crash
-    mid-write can't leave a half-written history file behind.
+    The file is only created on the first save, so a session with no
+    exchanges leaves no empty file behind. Writes to a temporary file first
+    and then swaps it in, so a crash mid-write can't leave a half-written
+    history file behind.
     """
+    HISTORY_DIR.mkdir(parents=True, exist_ok=True)
     data = {
         str(conversation_id): [
             turn.model_dump(mode="json", exclude_none=True) for turn in history
         ]
         for conversation_id, history in _histories.items()
     }
-    tmp = HISTORY_FILE.with_name(HISTORY_FILE.name + ".tmp")
+    tmp = SESSION_FILE.with_name(SESSION_FILE.name + ".tmp")
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    os.replace(tmp, HISTORY_FILE)
+    os.replace(tmp, SESSION_FILE)
 
 
 # Conversation history, keyed by conversation ID (e.g. a Discord channel ID).
-# Loaded from HISTORY_FILE at startup and saved after every exchange.
+# Loaded from the previous session's file at startup and saved to this
+# session's file after every exchange.
 _histories: dict[int, deque[types.Content]] = _load_histories()
 
 
@@ -181,8 +201,8 @@ async def chat_gemini_async(
 ) -> str:
     """Send `prompt` to Gemini along with this conversation's earlier messages.
 
-    History is kept per `conversation_id` and saved to HISTORY_FILE, so it
-    survives restarts.
+    History is kept per `conversation_id` and saved to this session's
+    SESSION_FILE; the next session loads it, so it survives restarts.
     """
     history = _histories.setdefault(
         conversation_id, deque(maxlen=MAX_HISTORY_MESSAGES)
